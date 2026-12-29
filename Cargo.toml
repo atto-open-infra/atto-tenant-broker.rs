@@ -1,0 +1,11 @@
+[package]
+name = "atto-tenant-broker"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ring = "0.17"
+libc = "0.2"
+
+atto-tenant-policy = {path="../atto-tenant-policy.rs"}
