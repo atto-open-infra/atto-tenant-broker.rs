@@ -50,8 +50,15 @@ pub fn serve(
     let req =
         atto_tenant_policy::parse(&bytes).ok_or_else(|| io::Error::other("invalid challenge"))?;
     let lifetime = Duration::from_nanos(req.nanos);
-    let current = || authorize(uid, &req.fingerprint, req.nanos);
-    let version = current().ok_or_else(|| io::Error::other("denied"))?;
+    // The signed fingerprint always binds the original duration. Require the
+    // full budget once, then check only the outstanding time on this stream.
+    let version =
+        authorize(uid, &req.fingerprint, req.nanos).ok_or_else(|| io::Error::other("denied"))?;
+    let current = || {
+        let remaining = outstanding(lifetime, start.elapsed())?;
+        let epoch = authorize(uid, &req.fingerprint, remaining)?;
+        (start.elapsed() < lifetime).then_some(epoch)
+    };
     let sig = key.sign(&bytes);
     if start.elapsed() >= lifetime || current() != Some(version) {
         return Err(io::Error::other("stale"));
@@ -82,4 +89,21 @@ impl Read for Deadline<'_> {
         self.0.set_read_timeout(Some(left))?;
         self.0.read(buf)
     }
+}
+
+fn outstanding(lifetime: Duration, elapsed: Duration) -> Option<u64> {
+    let left = lifetime.checked_sub(elapsed)?;
+    if left.is_zero() {
+        return None;
+    }
+    left.as_nanos().try_into().ok()
+}
+
+#[test]
+fn revalidation_never_renews_or_extends_a_grant() {
+    let budget = Duration::from_nanos(100);
+    assert_eq!(outstanding(budget, Duration::ZERO), Some(100));
+    assert_eq!(outstanding(budget, Duration::from_nanos(99)), Some(1));
+    assert_eq!(outstanding(budget, budget), None);
+    assert_eq!(outstanding(budget, Duration::MAX), None);
 }
